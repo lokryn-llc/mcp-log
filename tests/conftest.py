@@ -1,7 +1,8 @@
 """Pytest fixtures for lokryn-mcp-log tests."""
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 from lokryn_mcp_log import LogConfig
 from lokryn_mcp_log.schema import log_pb2

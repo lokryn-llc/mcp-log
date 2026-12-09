@@ -1,9 +1,10 @@
 """Tests for the LoggingProxy."""
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from lokryn_mcp_log import LoggingProxy, LogConfig
+import pytest
+
+from lokryn_mcp_log import LogConfig, LoggingProxy
 from lokryn_mcp_log.schema import OUTCOME_FAILURE_ERROR, log_pb2
 
 

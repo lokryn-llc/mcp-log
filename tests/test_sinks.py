@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from lokryn_mcp_log import StdoutSink, FileSink
+from lokryn_mcp_log import FileSink, StdoutSink
 from lokryn_mcp_log.schema import log_pb2
 
 

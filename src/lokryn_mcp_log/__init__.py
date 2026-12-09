@@ -1,18 +1,18 @@
 """lokryn-mcp-log: Compliance-grade audit logging for MCP clients."""
 
-from lokryn_mcp_log.proxy import LoggingProxy, with_logging
 from lokryn_mcp_log.config import LogConfig
-from lokryn_mcp_log.sinks import Sink, StdoutSink, FileSink, HTTPSink, FieldNotesSink
+from lokryn_mcp_log.proxy import LoggingProxy, with_logging
+from lokryn_mcp_log.sinks import FieldNotesSink, FileSink, HTTPSink, Sink, StdoutSink
 
 __all__ = [
-    "LoggingProxy",
-    "with_logging",
-    "LogConfig",
-    "Sink",
-    "StdoutSink",
+    "FieldNotesSink",
     "FileSink",
     "HTTPSink",
-    "FieldNotesSink",
+    "LogConfig",
+    "LoggingProxy",
+    "Sink",
+    "StdoutSink",
+    "with_logging",
 ]
 
 __version__ = "0.3.0"

@@ -15,21 +15,21 @@ from mcp.types import (
 )
 from pydantic import AnyUrl
 
-from lokryn_mcp_log.schema import (
-    EVENT_MCP_INITIALIZE,
-    EVENT_LOGOUT,
-    EVENT_TOOL_LIST,
-    EVENT_TOOL_INVOCATION,
-    EVENT_RESOURCE_LIST,
-    EVENT_RESOURCE_READ,
-    EVENT_PROMPT_LIST,
-    EVENT_PROMPT_EXECUTION,
-    OUTCOME_SUCCESS,
-    OUTCOME_FAILURE_ERROR,
-    SENSITIVITY_CONFIDENTIAL,
-)
 from lokryn_mcp_log.builder import build_log_record
 from lokryn_mcp_log.config import LogConfig
+from lokryn_mcp_log.schema import (
+    EVENT_LOGOUT,
+    EVENT_MCP_INITIALIZE,
+    EVENT_PROMPT_EXECUTION,
+    EVENT_PROMPT_LIST,
+    EVENT_RESOURCE_LIST,
+    EVENT_RESOURCE_READ,
+    EVENT_TOOL_INVOCATION,
+    EVENT_TOOL_LIST,
+    OUTCOME_FAILURE_ERROR,
+    OUTCOME_SUCCESS,
+    SENSITIVITY_CONFIDENTIAL,
+)
 from lokryn_mcp_log.sinks.base import Sink
 
 
