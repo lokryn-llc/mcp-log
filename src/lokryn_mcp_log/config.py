@@ -1,7 +1,7 @@
 """Configuration for logging proxy."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Sequence
 from uuid import uuid4
 
 from lokryn_mcp_log.schema import SENSITIVITY_CONFIDENTIAL

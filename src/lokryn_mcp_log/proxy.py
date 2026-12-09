@@ -15,22 +15,21 @@ from mcp.types import (
 )
 from pydantic import AnyUrl
 
-from lokryn_mcp_log.schema import (
-    log_pb2,
-    EVENT_MCP_INITIALIZE,
-    EVENT_LOGOUT,
-    EVENT_TOOL_LIST,
-    EVENT_TOOL_INVOCATION,
-    EVENT_RESOURCE_LIST,
-    EVENT_RESOURCE_READ,
-    EVENT_PROMPT_LIST,
-    EVENT_PROMPT_EXECUTION,
-    OUTCOME_SUCCESS,
-    OUTCOME_FAILURE_ERROR,
-    SENSITIVITY_CONFIDENTIAL,
-)
 from lokryn_mcp_log.builder import build_log_record
 from lokryn_mcp_log.config import LogConfig
+from lokryn_mcp_log.schema import (
+    EVENT_LOGOUT,
+    EVENT_MCP_INITIALIZE,
+    EVENT_PROMPT_EXECUTION,
+    EVENT_PROMPT_LIST,
+    EVENT_RESOURCE_LIST,
+    EVENT_RESOURCE_READ,
+    EVENT_TOOL_INVOCATION,
+    EVENT_TOOL_LIST,
+    OUTCOME_FAILURE_ERROR,
+    OUTCOME_SUCCESS,
+    SENSITIVITY_CONFIDENTIAL,
+)
 from lokryn_mcp_log.sinks.base import Sink
 
 
@@ -118,23 +117,6 @@ class LoggingProxy:
 
         try:
             result = await self._session.initialize(**kwargs)
-            duration_ms = (time.perf_counter() - start) * 1000
-
-            # Extract server info if available
-            if hasattr(result, "serverInfo") and result.serverInfo:
-                self._server_id = getattr(result.serverInfo, "name", None)
-                self._server_version = getattr(result.serverInfo, "version", None)
-
-            await self._emit(
-                event_type=EVENT_MCP_INITIALIZE,
-                outcome=OUTCOME_SUCCESS,
-                resource="session/initialize",
-                message="MCP session initialized",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            return result
-
         except Exception as e:
             duration_ms = (time.perf_counter() - start) * 1000
             await self._emit(
@@ -146,6 +128,23 @@ class LoggingProxy:
                 trace_id=trace_id,
             )
             raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+
+        # Extract server info if available
+        if hasattr(result, "serverInfo") and result.serverInfo:
+            self._server_id = getattr(result.serverInfo, "name", None)
+            self._server_version = getattr(result.serverInfo, "version", None)
+
+        await self._emit(
+            event_type=EVENT_MCP_INITIALIZE,
+            outcome=OUTCOME_SUCCESS,
+            resource="session/initialize",
+            message="MCP session initialized",
+            duration_ms=duration_ms,
+            trace_id=trace_id,
+        )
+        return result
 
     async def close(self) -> None:
         """Close the session with logging."""
@@ -161,10 +160,13 @@ class LoggingProxy:
                 duration_ms=0,
                 trace_id=trace_id,
             )
+        except Exception:
+            # Best effort: a sink failure must not stop the session closing.
+            pass
 
+        try:
             if hasattr(self._session, "close"):
                 await self._session.close()
-
         except Exception:
             # Best effort - session may already be closed
             pass
@@ -176,18 +178,6 @@ class LoggingProxy:
 
         try:
             result = await self._session.list_tools(**kwargs)
-            duration_ms = (time.perf_counter() - start) * 1000
-
-            await self._emit(
-                event_type=EVENT_TOOL_LIST,
-                outcome=OUTCOME_SUCCESS,
-                resource="tools/list",
-                message=f"Listed {len(result.tools)} tools",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            return result
-
         except Exception as e:
             duration_ms = (time.perf_counter() - start) * 1000
             await self._emit(
@@ -199,6 +189,18 @@ class LoggingProxy:
                 trace_id=trace_id,
             )
             raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+
+        await self._emit(
+            event_type=EVENT_TOOL_LIST,
+            outcome=OUTCOME_SUCCESS,
+            resource="tools/list",
+            message=f"Listed {len(result.tools)} tools",
+            duration_ms=duration_ms,
+            trace_id=trace_id,
+        )
+        return result
 
     async def call_tool(
         self,
@@ -212,28 +214,6 @@ class LoggingProxy:
 
         try:
             result = await self._session.call_tool(name, arguments, **kwargs)
-            duration_ms = (time.perf_counter() - start) * 1000
-
-            # Determine outcome - check for tool-level error
-            if result.isError:
-                outcome = OUTCOME_FAILURE_ERROR
-                message = f"Tool '{name}' returned error"
-            else:
-                outcome = OUTCOME_SUCCESS
-                message = f"Tool '{name}' executed successfully"
-
-            await self._emit(
-                event_type=EVENT_TOOL_INVOCATION,
-                outcome=outcome,
-                resource=f"tools/{name}",
-                message=message,
-                tool_name=name,
-                tool_arguments=arguments,
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            return result
-
         except Exception as e:
             duration_ms = (time.perf_counter() - start) * 1000
             await self._emit(
@@ -248,6 +228,28 @@ class LoggingProxy:
             )
             raise
 
+        duration_ms = (time.perf_counter() - start) * 1000
+
+        # Determine outcome - check for tool-level error
+        if result.isError:
+            outcome = OUTCOME_FAILURE_ERROR
+            message = f"Tool '{name}' returned error"
+        else:
+            outcome = OUTCOME_SUCCESS
+            message = f"Tool '{name}' executed successfully"
+
+        await self._emit(
+            event_type=EVENT_TOOL_INVOCATION,
+            outcome=outcome,
+            resource=f"tools/{name}",
+            message=message,
+            tool_name=name,
+            tool_arguments=arguments,
+            duration_ms=duration_ms,
+            trace_id=trace_id,
+        )
+        return result
+
     async def list_resources(self, **kwargs: Any) -> ListResourcesResult:
         """List available resources with logging."""
         trace_id = uuid4().hex
@@ -255,18 +257,6 @@ class LoggingProxy:
 
         try:
             result = await self._session.list_resources(**kwargs)
-            duration_ms = (time.perf_counter() - start) * 1000
-
-            await self._emit(
-                event_type=EVENT_RESOURCE_LIST,
-                outcome=OUTCOME_SUCCESS,
-                resource="resources/list",
-                message=f"Listed {len(result.resources)} resources",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            return result
-
         except Exception as e:
             duration_ms = (time.perf_counter() - start) * 1000
             await self._emit(
@@ -279,6 +269,18 @@ class LoggingProxy:
             )
             raise
 
+        duration_ms = (time.perf_counter() - start) * 1000
+
+        await self._emit(
+            event_type=EVENT_RESOURCE_LIST,
+            outcome=OUTCOME_SUCCESS,
+            resource="resources/list",
+            message=f"Listed {len(result.resources)} resources",
+            duration_ms=duration_ms,
+            trace_id=trace_id,
+        )
+        return result
+
     async def read_resource(self, uri: AnyUrl, **kwargs: Any) -> ReadResourceResult:
         """Read a resource with logging."""
         trace_id = uuid4().hex
@@ -287,19 +289,6 @@ class LoggingProxy:
 
         try:
             result = await self._session.read_resource(uri, **kwargs)
-            duration_ms = (time.perf_counter() - start) * 1000
-
-            await self._emit(
-                event_type=EVENT_RESOURCE_READ,
-                outcome=OUTCOME_SUCCESS,
-                resource=uri_str,
-                message=f"Read resource: {uri_str}",
-                resource_uri=uri_str,
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            return result
-
         except Exception as e:
             duration_ms = (time.perf_counter() - start) * 1000
             await self._emit(
@@ -313,6 +302,19 @@ class LoggingProxy:
             )
             raise
 
+        duration_ms = (time.perf_counter() - start) * 1000
+
+        await self._emit(
+            event_type=EVENT_RESOURCE_READ,
+            outcome=OUTCOME_SUCCESS,
+            resource=uri_str,
+            message=f"Read resource: {uri_str}",
+            resource_uri=uri_str,
+            duration_ms=duration_ms,
+            trace_id=trace_id,
+        )
+        return result
+
     async def list_prompts(self, **kwargs: Any) -> ListPromptsResult:
         """List available prompts with logging."""
         trace_id = uuid4().hex
@@ -320,18 +322,6 @@ class LoggingProxy:
 
         try:
             result = await self._session.list_prompts(**kwargs)
-            duration_ms = (time.perf_counter() - start) * 1000
-
-            await self._emit(
-                event_type=EVENT_PROMPT_LIST,
-                outcome=OUTCOME_SUCCESS,
-                resource="prompts/list",
-                message=f"Listed {len(result.prompts)} prompts",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            return result
-
         except Exception as e:
             duration_ms = (time.perf_counter() - start) * 1000
             await self._emit(
@@ -343,6 +333,18 @@ class LoggingProxy:
                 trace_id=trace_id,
             )
             raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+
+        await self._emit(
+            event_type=EVENT_PROMPT_LIST,
+            outcome=OUTCOME_SUCCESS,
+            resource="prompts/list",
+            message=f"Listed {len(result.prompts)} prompts",
+            duration_ms=duration_ms,
+            trace_id=trace_id,
+        )
+        return result
 
     async def get_prompt(
         self,
@@ -356,18 +358,6 @@ class LoggingProxy:
 
         try:
             result = await self._session.get_prompt(name, arguments, **kwargs)
-            duration_ms = (time.perf_counter() - start) * 1000
-
-            await self._emit(
-                event_type=EVENT_PROMPT_EXECUTION,
-                outcome=OUTCOME_SUCCESS,
-                resource=f"prompts/{name}",
-                message=f"Got prompt: {name}",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            return result
-
         except Exception as e:
             duration_ms = (time.perf_counter() - start) * 1000
             await self._emit(
@@ -379,6 +369,18 @@ class LoggingProxy:
                 trace_id=trace_id,
             )
             raise
+
+        duration_ms = (time.perf_counter() - start) * 1000
+
+        await self._emit(
+            event_type=EVENT_PROMPT_EXECUTION,
+            outcome=OUTCOME_SUCCESS,
+            resource=f"prompts/{name}",
+            message=f"Got prompt: {name}",
+            duration_ms=duration_ms,
+            trace_id=trace_id,
+        )
+        return result
 
 
 def with_logging(

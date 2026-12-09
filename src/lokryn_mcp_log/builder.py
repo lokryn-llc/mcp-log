@@ -2,21 +2,20 @@
 
 from typing import Any
 
-from google.protobuf.timestamp_pb2 import Timestamp
-from google.protobuf.struct_pb2 import Struct
 from google.protobuf.json_format import ParseDict
+from google.protobuf.struct_pb2 import Struct
 
+from lokryn_mcp_log.config import LogConfig
 from lokryn_mcp_log.schema import (
-    log_pb2,
-    OUTCOME_SUCCESS,
+    OUTCOME_FAILURE_DENIED,
     OUTCOME_FAILURE_ERROR,
     OUTCOME_FAILURE_UNAUTHORIZED,
-    OUTCOME_FAILURE_DENIED,
-    SEVERITY_INFO,
+    OUTCOME_SUCCESS,
     SEVERITY_ERROR,
+    SEVERITY_INFO,
     SEVERITY_WARNING,
+    log_pb2,
 )
-from lokryn_mcp_log.config import LogConfig
 
 
 def _dict_to_struct(data: dict[str, Any] | None) -> Struct | None:

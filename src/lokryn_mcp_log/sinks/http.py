@@ -4,7 +4,8 @@ import hashlib
 import hmac
 import json
 import os
-from typing import Literal, Mapping
+from collections.abc import Mapping
+from typing import Literal
 
 import httpx
 from google.protobuf.json_format import MessageToDict
