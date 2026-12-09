@@ -4,7 +4,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 
 from lokryn_mcp_log import LoggingProxy, LogConfig
-from lokryn_mcp_log.schema import log_pb2
+from lokryn_mcp_log.schema import OUTCOME_FAILURE_ERROR, log_pb2
 
 
 class MockSink:
@@ -199,3 +199,66 @@ async def test_trace_id_included(mock_session, sink, config):
     assert len(sink.records) == 1
     record = sink.records[0]
     assert len(record.trace_id) > 0
+
+
+class FailingSink:
+    """A sink whose backend is down."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def emit(self, record) -> None:
+        self.calls += 1
+        raise ConnectionError("log collector unavailable")
+
+
+class TestSinkFailures:
+    """A sink outage must not be recorded as a failed MCP operation."""
+
+    async def test_successful_tool_call_is_not_reported_as_failed(self, mock_session, config):
+        sink = FailingSink()
+        proxy = LoggingProxy(session=mock_session, sink=sink, config=config)
+
+        with pytest.raises(ConnectionError):
+            await proxy.call_tool("add", {"a": 1})
+
+        # The tool ran once, and only the success record was attempted. Before
+        # the fix the sink error was caught as a tool failure and a second,
+        # bogus "failed" record was emitted.
+        mock_session.call_tool.assert_awaited_once()
+        assert sink.calls == 1
+
+    async def test_tool_error_is_still_logged_once(self, mock_session, sink, config):
+        mock_session.call_tool.side_effect = RuntimeError("boom")
+        proxy = LoggingProxy(session=mock_session, sink=sink, config=config)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await proxy.call_tool("add", {"a": 1})
+
+        assert len(sink.records) == 1
+        assert sink.records[0].outcome == OUTCOME_FAILURE_ERROR
+
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("initialize", ()),
+            ("list_tools", ()),
+            ("list_resources", ()),
+            ("read_resource", ("file:///x",)),
+            ("list_prompts", ()),
+            ("get_prompt", ("p",)),
+        ],
+    )
+    async def test_other_operations_emit_once_when_sink_fails(
+        self, mock_session, config, method, args
+    ):
+        sink = FailingSink()
+        proxy = LoggingProxy(session=mock_session, sink=sink, config=config)
+        with pytest.raises(ConnectionError):
+            await getattr(proxy, method)(*args)
+        assert sink.calls == 1
+
+    async def test_close_still_closes_session_when_sink_fails(self, mock_session, config):
+        proxy = LoggingProxy(session=mock_session, sink=FailingSink(), config=config)
+        await proxy.close()
+        mock_session.close.assert_awaited_once()
