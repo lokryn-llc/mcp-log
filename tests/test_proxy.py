@@ -104,14 +104,15 @@ async def test_call_tool_logs_tool_error(mock_session, sink, config):
 
 
 async def test_forwards_unknown_attributes(mock_session, sink, config):
-    """Test that unknown attributes are forwarded to the session."""
+    """Unknown coroutine methods are forwarded, and logged so nothing bypasses the log."""
     mock_session.some_other_method = AsyncMock(return_value="hello")
     proxy = LoggingProxy(mock_session, sink, config)
 
     result = await proxy.some_other_method()
 
     assert result == "hello"
-    assert len(sink.records) == 0  # Not logged
+    assert len(sink.records) == 1
+    assert sink.records[0].resource == "session/some_other_method"
 
 
 async def test_initialize_logs_success(mock_session, sink, config):

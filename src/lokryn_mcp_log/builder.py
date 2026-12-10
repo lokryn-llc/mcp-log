@@ -138,6 +138,9 @@ def build_log_record(
     server_id: str | None = None,
     server_version: str | None = None,
     time_ns: int | None = None,
+    tool_result: Mapping[str, Any] | None = None,
+    request_size_bytes: int | None = None,
+    response_size_bytes: int | None = None,
 ) -> log_pb2.LogRequest:
     """Build a LogRequest from operation data.
 
@@ -161,6 +164,9 @@ def build_log_record(
         server_id: MCP server identifier.
         server_version: MCP server version.
         time_ns: When the operation started, in Unix nanoseconds. Defaults to now.
+        tool_result: What to record about the result, in ``mcp.tool_result``.
+        request_size_bytes: Size of the request arguments as JSON.
+        response_size_bytes: Size of the result as JSON.
 
     Returns:
         Populated LogRequest ready for emission.
@@ -211,6 +217,13 @@ def build_log_record(
         request.server_id = clean_str(server_id)
     if server_version:
         request.server_version = clean_str(server_version)
+
+    if request_size_bytes is not None:
+        request.request_size_bytes = int(request_size_bytes)
+    if response_size_bytes is not None:
+        request.response_size_bytes = int(response_size_bytes)
+    if tool_result:
+        request.mcp.tool_result.CopyFrom(_to_struct(tool_result))
 
     if tool_name or tool_arguments or resource_uri:
         if tool_name:

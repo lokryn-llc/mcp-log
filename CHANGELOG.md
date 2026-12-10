@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed (behavior)
+
+- **Secret-looking arguments are redacted by default.** Values under keys such as
+  `password`, `token`, `api_key`, `authorization`, `secret`, `ssn` (any depth,
+  any case or separator) are logged as `[REDACTED]`. `redact=False` restores the
+  old behavior; `redact=callable` lets you supply your own.
+- **Results are digested by default.** Tool, resource and prompt results are
+  recorded as `mcp.tool_result = {sha256, bytes}` plus `response_size_bytes`
+  (canonical JSON). `log_results="none"` or `"full"` to change.
+- **Every coroutine method on the session is logged.** `send_request`,
+  `send_ping`, `complete`, `subscribe_resource`, `set_logging_level`,
+  `list_resource_templates` and any future SDK method used to bypass the log.
+  Raw `send_request` calls are logged by JSON-RPC method (a `tools/call` becomes
+  `EVENT_TOOL_INVOCATION` with tool name and redacted arguments).
+- Prompt arguments are logged (redacted) in `mcp.tool_arguments`.
+- `request_size_bytes` records the size of the arguments as sent.
+- `async with with_logging(...) as logged:` logs `EVENT_LOGOUT` on exit.
+
 ### Fixed
 
 - **mcp 2.x support.** With mcp 2 every `call_tool` raised `AttributeError`

@@ -1,7 +1,9 @@
 """Logging proxy for MCP ClientSession."""
 
+import functools
+import inspect
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -10,15 +12,20 @@ from mcp.client.session import ClientSession
 
 from lokryn_mcp_log.builder import build_log_record
 from lokryn_mcp_log.config import LogConfig
+from lokryn_mcp_log.redact import REDACTED, digest, redact_keys
 from lokryn_mcp_log.schema import (
+    EVENT_CONFIG_CHANGE,
     EVENT_LOGOUT,
     EVENT_MCP_INITIALIZE,
+    EVENT_MCP_PING,
     EVENT_PROMPT_EXECUTION,
     EVENT_PROMPT_LIST,
+    EVENT_RESOURCE_ACCESS,
     EVENT_RESOURCE_LIST,
     EVENT_RESOURCE_READ,
     EVENT_TOOL_INVOCATION,
     EVENT_TOOL_LIST,
+    EVENT_UNSPECIFIED,
     OUTCOME_FAILURE_ERROR,
     OUTCOME_OTHER,
     OUTCOME_SUCCESS,
@@ -49,12 +56,48 @@ def _input_required(result: Any) -> bool:
     return getattr(result, "result_type", None) == "input_required"
 
 
+# Session methods without a dedicated wrapper: (event type, resource). Any other
+# coroutine method reached through the proxy is logged as EVENT_UNSPECIFIED
+# with resource "session/<name>", so no request path bypasses the log.
+_GENERIC_EVENTS: dict[str, tuple[int, str]] = {
+    "send_ping": (EVENT_MCP_PING, "ping"),
+    "list_resource_templates": (EVENT_RESOURCE_LIST, "resources/templates/list"),
+    "subscribe_resource": (EVENT_RESOURCE_ACCESS, "resources/subscribe"),
+    "unsubscribe_resource": (EVENT_RESOURCE_ACCESS, "resources/unsubscribe"),
+    "set_logging_level": (EVENT_CONFIG_CHANGE, "logging/setLevel"),
+    "complete": (EVENT_PROMPT_EXECUTION, "completion/complete"),
+}
+
+# send_request(request, ...) by JSON-RPC method.
+_REQUEST_EVENTS: dict[str, int] = {
+    "initialize": EVENT_MCP_INITIALIZE,
+    "ping": EVENT_MCP_PING,
+    "tools/list": EVENT_TOOL_LIST,
+    "tools/call": EVENT_TOOL_INVOCATION,
+    "resources/list": EVENT_RESOURCE_LIST,
+    "resources/templates/list": EVENT_RESOURCE_LIST,
+    "resources/read": EVENT_RESOURCE_READ,
+    "resources/subscribe": EVENT_RESOURCE_ACCESS,
+    "resources/unsubscribe": EVENT_RESOURCE_ACCESS,
+    "prompts/list": EVENT_PROMPT_LIST,
+    "prompts/get": EVENT_PROMPT_EXECUTION,
+    "completion/complete": EVENT_PROMPT_EXECUTION,
+    "logging/setLevel": EVENT_CONFIG_CHANGE,
+}
+
+
 def _count(result: Any, field: str) -> str:
     items = getattr(result, field, None)
     try:
         return str(len(items))
     except TypeError:
         return "?"
+
+
+def _as_tool_arguments(fields: dict[str, Any]) -> dict[str, Any]:
+    if "arguments" in fields:
+        fields["tool_arguments"] = fields.pop("arguments")
+    return fields
 
 
 class LoggingProxy:
@@ -102,14 +145,81 @@ class LoggingProxy:
         self._config = config
         self._server_id: str | None = None
         self._server_version: str | None = None
+        if config.redact is True:
+            self._redactor = redact_keys()
+        elif callable(config.redact):
+            self._redactor = config.redact
+        else:
+            self._redactor = None
         # mcp 2 sessions are often already connected when wrapped.
         self._capture_server_info(session)
 
     def __getattr__(self, name: str) -> Any:
-        """Forward unknown attributes to underlying session."""
-        if name.startswith("__") or name in ("_session", "_sink", "_config"):
+        """Forward other attributes to the session; log calls to its coroutine methods."""
+        if name.startswith("_"):
             raise AttributeError(name)
-        return getattr(self._session, name)
+        attr = getattr(self._session, name)
+        if not inspect.iscoroutinefunction(attr):
+            return attr
+        event_type, resource = _GENERIC_EVENTS.get(name, (EVENT_UNSPECIFIED, f"session/{name}"))
+
+        @functools.wraps(attr)
+        async def logged(*args: Any, **kwargs: Any) -> Any:
+            res = resource
+            if name in ("subscribe_resource", "unsubscribe_resource") and args:
+                res = str(args[0])
+            return await self._observe(
+                lambda: attr(*args, **kwargs),
+                event_type=event_type,
+                resource=res,
+                failure=f"{name} failed",
+                describe=lambda r: (OUTCOME_SUCCESS, f"{name} completed"),
+            )
+
+        return logged
+
+    async def __aenter__(self) -> "LoggingProxy":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        """Log the session end. The wrapped session's own lifetime is not changed."""
+        await self.close()
+
+    def _arguments(self, name: str, arguments: Any) -> dict[str, Any]:
+        """Record fields for call arguments: redacted values and the original size."""
+        if not arguments:
+            return {}
+        fields: dict[str, Any] = {}
+        try:
+            fields["request_size_bytes"] = digest(arguments)[1]
+        except Exception:
+            pass
+        logged: Any = arguments
+        if self._redactor is not None:
+            try:
+                logged = self._redactor(name, arguments)
+            except Exception:
+                # Fail closed: a broken redactor must not leak what it guards.
+                logged = {"_arguments": REDACTED}
+        fields["arguments"] = logged
+        return fields
+
+    def _result(self, result: Any) -> dict[str, Any]:
+        """Record fields describing a result, per config.log_results."""
+        mode = self._config.log_results
+        if mode == "none" or result is None:
+            return {}
+        try:
+            sha, size = digest(result)
+        except Exception:
+            return {}
+        if mode == "digest":
+            return {"tool_result": {"sha256": sha, "bytes": size}, "response_size_bytes": size}
+        dump = getattr(result, "model_dump", None)
+        body = dump(mode="json", by_alias=True, exclude_none=True) if callable(dump) else result
+        if not isinstance(body, Mapping):
+            body = {"value": body}
+        return {"tool_result": body, "response_size_bytes": size}
 
     def _capture_server_info(self, source: Any) -> None:
         """Read the server name/version from an InitializeResult or a session."""
@@ -146,6 +256,7 @@ class LoggingProxy:
         resource: str,
         failure: str,
         describe: Callable[[Any], tuple[int, str]],
+        record_result: bool = False,
         **payload: Any,
     ) -> Any:
         """Run ``call`` and emit exactly one record for it.
@@ -197,6 +308,8 @@ class LoggingProxy:
             raise
 
         outcome, message = describe(result)
+        if record_result:
+            payload.update(self._result(result))
         await self._emit(
             event_type=event_type,
             outcome=outcome,
@@ -286,8 +399,9 @@ class LoggingProxy:
             resource=f"tools/{name}",
             failure=f"Tool '{name}' failed",
             describe=describe,
+            record_result=True,
             tool_name=name,
-            tool_arguments=arguments,
+            **_as_tool_arguments(self._arguments(name, arguments)),
         )
 
     async def list_resources(self, *args: Any, **kwargs: Any) -> Any:
@@ -315,6 +429,7 @@ class LoggingProxy:
             resource=uri_str,
             failure="Failed to read resource",
             describe=describe,
+            record_result=True,
             resource_uri=uri_str,
         )
 
@@ -348,6 +463,38 @@ class LoggingProxy:
             resource=f"prompts/{name}",
             failure=f"Failed to get prompt '{name}'",
             describe=describe,
+            record_result=True,
+            # The schema has no prompt-arguments field and LogRequest.data shares a
+            # oneof with mcp, so prompt arguments go in mcp.tool_arguments.
+            **_as_tool_arguments(self._arguments(name, arguments)),
+        )
+
+    async def send_request(self, request: Any, *args: Any, **kwargs: Any) -> Any:
+        """Send a raw request with logging; the event type follows the JSON-RPC method."""
+        inner = getattr(request, "root", request)
+        method = getattr(inner, "method", None)
+        method = method if isinstance(method, str) else "unknown"
+        params = getattr(inner, "params", None)
+        payload: dict[str, Any] = {}
+        if method == "tools/call":
+            tool = getattr(params, "name", None)
+            if isinstance(tool, str):
+                payload["tool_name"] = tool
+            payload.update(
+                _as_tool_arguments(self._arguments(tool or "", getattr(params, "arguments", None)))
+            )
+        elif method in ("resources/read", "resources/subscribe", "resources/unsubscribe"):
+            uri = getattr(params, "uri", None)
+            if uri is not None:
+                payload["resource_uri"] = str(uri)
+        return await self._observe(
+            lambda: self._session.send_request(request, *args, **kwargs),
+            event_type=_REQUEST_EVENTS.get(method, EVENT_UNSPECIFIED),
+            resource=method,
+            failure=f"Request {method} failed",
+            describe=lambda r: (OUTCOME_SUCCESS, f"Request {method} completed"),
+            record_result=True,
+            **payload,
         )
 
 
@@ -363,6 +510,8 @@ def with_logging(
     session_id: str | None = None,
     client_id: str = "",
     client_version: str = "",
+    redact: Any = True,
+    log_results: str = "digest",
 ) -> LoggingProxy:
     """Wrap a ClientSession with logging.
 
@@ -379,6 +528,9 @@ def with_logging(
         session_id: Optional MCP session ID. Generated if not provided.
         client_id: Optional client identifier.
         client_version: Optional client version.
+        redact: True (default) redacts secret-looking argument keys, False logs
+            arguments as given, or pass a callable ``(name, arguments) -> arguments``.
+        log_results: "digest" (default), "none" or "full". See LogConfig.
 
     Returns:
         LoggingProxy wrapping the session.
@@ -400,5 +552,7 @@ def with_logging(
         session_id=session_id or f"mcp_{uuid4().hex[:16]}",
         client_id=client_id,
         client_version=client_version,
+        redact=redact,
+        log_results=log_results,  # type: ignore[arg-type]
     )
     return LoggingProxy(session=session, sink=sink, config=config)
