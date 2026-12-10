@@ -45,6 +45,20 @@ async def main():
             await logged.call_tool("add", {"a": 1, "b": 2})
 ```
 
+### mcp 2.x
+
+With mcp 2, `Client` connects and negotiates on entry, so wrap its session and skip `initialize()`:
+
+```python
+from mcp import Client
+
+async with Client("http://localhost:8000/mcp") as client:
+    logged = with_logging(client.session, sink=StdoutSink(), environment="development")
+    await logged.call_tool("add", {"a": 1, "b": 2})
+```
+
+Server name and version are read from the session. On mcp 1.x the session does not keep them, so wrap before calling `initialize()` if you want `server_id` in the records.
+
 ## Sinks
 
 ### StdoutSink
@@ -146,8 +160,10 @@ Each log includes:
 - Duration (milliseconds)
 - Trace ID (for distributed tracing)
 - MCP payload (tool name, arguments, resource URI)
-- Outcome (success/failure)
+- Outcome (success, failure, or `OUTCOME_OTHER` for cancelled calls and calls that need more input)
 - Error details (on failure)
+
+A call that raises or is cancelled is still logged, once. Tool arguments are logged as a protobuf `Struct`: integers beyond ±2^53 are written as exact decimal strings, NaN/Infinity as strings, bytes as `base64:...`, and other types through pydantic's JSON conversion, so no argument value can make logging fail.
 
 ## Error Handling
 

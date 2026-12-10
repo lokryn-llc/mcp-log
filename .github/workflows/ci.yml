@@ -9,13 +9,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+        # The proxy has to work on both SDK majors: mcp 2 renamed result fields
+        # (isError -> is_error, serverInfo -> server_info).
+        mcp: ["mcp>=1.2,<2", "mcp>=2"]
+        include:
+          # Oldest version pyproject allows; SDK integration tests skip here.
+          - python-version: "3.10"
+            mcp: "mcp==1.0.0"
+    name: py${{ matrix.python-version }} ${{ matrix.mcp }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev]" "${{ matrix.mcp }}"
       - run: ruff check .
       - run: pytest -q
