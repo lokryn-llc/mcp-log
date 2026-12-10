@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **mcp 2.x support.** With mcp 2 every `call_tool` raised `AttributeError`
+  (`isError` is now `is_error`) after the tool had already run, and no record was
+  written. Outcome and server info are now read from either SDK's field names, and
+  `InputRequiredResult` is logged as `OUTCOME_OTHER`. CI tests both majors.
+- **Records now carry `time`.** The timestamp field was never set.
+- **Cancelled calls are logged.** A call cancelled by a timeout or task group left
+  no record. It is now logged as `OUTCOME_OTHER` ("cancelled"), with the sink
+  call shielded so an async sink can finish, and the cancellation is re-raised.
+- **Tool arguments can no longer break logging.** bytes, datetime, Decimal, sets,
+  non-string keys, NaN/Infinity, lone surrogates or nesting over 100 levels made
+  record building or JSON output raise after the tool ran. Integers beyond 2**53
+  were silently rounded (the audit record disagreed with what was sent); they are
+  now logged as exact decimal strings.
+- Extra positional SDK arguments (e.g. `read_timeout_seconds`) are forwarded.
+- `__version__` reported 0.3.0; it now comes from package metadata.
+- `copy.copy(proxy)` no longer recurses forever.
+
+### Added
+
+- `metadata.product_name` / `product_version` / `vendor_name` on every record.
+- Exception text in `message` is capped at 4096 characters.
+- Hypothesis property tests, adversarial tests, and end-to-end tests against a
+  real in-process MCP server on mcp 1.x and 2.x.
+
 ## [0.4.0] - 2025-12-25
 
 ### Changed

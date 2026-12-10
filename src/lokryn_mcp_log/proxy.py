@@ -1,19 +1,12 @@
 """Logging proxy for MCP ClientSession."""
 
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import uuid4
 
+import anyio
 from mcp.client.session import ClientSession
-from mcp.types import (
-    CallToolResult,
-    GetPromptResult,
-    ListPromptsResult,
-    ListResourcesResult,
-    ListToolsResult,
-    ReadResourceResult,
-)
-from pydantic import AnyUrl
 
 from lokryn_mcp_log.builder import build_log_record
 from lokryn_mcp_log.config import LogConfig
@@ -27,10 +20,41 @@ from lokryn_mcp_log.schema import (
     EVENT_TOOL_INVOCATION,
     EVENT_TOOL_LIST,
     OUTCOME_FAILURE_ERROR,
+    OUTCOME_OTHER,
     OUTCOME_SUCCESS,
     SENSITIVITY_CONFIDENTIAL,
 )
 from lokryn_mcp_log.sinks.base import Sink
+
+
+def _bool_attr(obj: Any, *names: str) -> bool | None:
+    """First attribute in ``names`` that is a real bool (mcp 2 uses snake_case)."""
+    for name in names:
+        value = getattr(obj, name, None)
+        if isinstance(value, bool):
+            return value
+    return None
+
+
+def _str_attr(obj: Any, *names: str) -> Any:
+    for name in names:
+        value = getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _input_required(result: Any) -> bool:
+    """mcp 2 can return InputRequiredResult instead of a final result."""
+    return getattr(result, "result_type", None) == "input_required"
+
+
+def _count(result: Any, field: str) -> str:
+    items = getattr(result, field, None)
+    try:
+        return str(len(items))
+    except TypeError:
+        return "?"
 
 
 class LoggingProxy:
@@ -39,6 +63,12 @@ class LoggingProxy:
     Uses composition - wraps the session and forwards calls.
     Methods we care about are intercepted and logged.
     All other attributes/methods are forwarded to the underlying session.
+
+    Works with mcp 1.x and 2.x ClientSession objects.
+
+    Every intercepted call produces exactly one record, including calls that
+    raise or are cancelled. A cancelled call is logged with OUTCOME_OTHER:
+    the request may or may not have reached the server.
 
     Example:
         async with ClientSession(read, write) as session:
@@ -72,93 +102,146 @@ class LoggingProxy:
         self._config = config
         self._server_id: str | None = None
         self._server_version: str | None = None
+        # mcp 2 sessions are often already connected when wrapped.
+        self._capture_server_info(session)
 
     def __getattr__(self, name: str) -> Any:
         """Forward unknown attributes to underlying session."""
+        if name.startswith("__") or name in ("_session", "_sink", "_config"):
+            raise AttributeError(name)
         return getattr(self._session, name)
 
-    async def _emit(
-        self,
-        event_type: int,
-        outcome: int,
-        resource: str,
-        message: str,
-        tool_name: str | None = None,
-        tool_arguments: dict[str, Any] | None = None,
-        resource_uri: str | None = None,
-        duration_ms: float | None = None,
-        trace_id: str | None = None,
-    ) -> None:
+    def _capture_server_info(self, source: Any) -> None:
+        """Read the server name/version from an InitializeResult or a session."""
+        if self._server_id is not None:
+            return
+        for attr in ("server_info", "serverInfo"):
+            try:
+                info = getattr(source, attr, None)
+            except Exception:
+                continue
+            name = getattr(info, "name", None)
+            if isinstance(name, str) and name:
+                version = getattr(info, "version", None)
+                self._server_id = name
+                self._server_version = version if isinstance(version, str) else None
+                return
+
+    async def _emit(self, **fields: Any) -> None:
         """Build and emit a log record."""
+        self._capture_server_info(self._session)
         record = build_log_record(
             config=self._config,
+            server_id=self._server_id,
+            server_version=self._server_version,
+            **fields,
+        )
+        await self._sink.emit(record)
+
+    async def _observe(
+        self,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        event_type: int,
+        resource: str,
+        failure: str,
+        describe: Callable[[Any], tuple[int, str]],
+        **payload: Any,
+    ) -> Any:
+        """Run ``call`` and emit exactly one record for it.
+
+        ``describe(result)`` returns (outcome, message) for a call that
+        returned. ``failure`` prefixes the message for a call that raised.
+        Sink errors propagate on the success path; on the failure path the
+        original exception stays attached as ``__context__``. Cancellation is
+        always re-raised, even if the sink fails.
+        """
+        trace_id = uuid4().hex
+        started_ns = time.time_ns()
+        start = time.perf_counter()
+
+        def elapsed() -> int:
+            return int((time.perf_counter() - start) * 1000)
+
+        try:
+            result = await call()
+        except BaseException as e:
+            duration_ms = elapsed()
+            if isinstance(e, anyio.get_cancelled_exc_class()):
+                outcome, message = OUTCOME_OTHER, f"{failure}: cancelled"
+            elif isinstance(e, Exception):
+                outcome, message = OUTCOME_FAILURE_ERROR, f"{failure}: {e}"
+            else:  # KeyboardInterrupt, SystemExit, ...
+                outcome, message = OUTCOME_OTHER, f"{failure}: {type(e).__name__}"
+            fields = dict(
+                event_type=event_type,
+                outcome=outcome,
+                resource=resource,
+                message=message,
+                duration_ms=duration_ms,
+                trace_id=trace_id,
+                time_ns=started_ns,
+                **payload,
+            )
+            if isinstance(e, Exception):
+                await self._emit(**fields)
+            else:
+                # The surrounding scope is being cancelled or torn down. Shield
+                # the emit so an async sink can finish, and never let a sink
+                # error replace the cancellation.
+                try:
+                    with anyio.CancelScope(shield=True):
+                        await self._emit(**fields)
+                except Exception:
+                    pass
+            raise
+
+        outcome, message = describe(result)
+        await self._emit(
             event_type=event_type,
             outcome=outcome,
             resource=resource,
             message=message,
-            tool_name=tool_name,
-            tool_arguments=tool_arguments,
-            resource_uri=resource_uri,
-            duration_ms=int(duration_ms) if duration_ms is not None else None,
+            duration_ms=elapsed(),
             trace_id=trace_id,
-            server_id=self._server_id,
-            server_version=self._server_version,
+            time_ns=started_ns,
+            **payload,
         )
-        await self._sink.emit(record)
+        return result
 
     # -------------------------------------------------------------------------
     # Intercepted methods
     # -------------------------------------------------------------------------
 
-    async def initialize(self, **kwargs: Any) -> Any:
+    async def initialize(self, *args: Any, **kwargs: Any) -> Any:
         """Initialize the session with logging."""
-        trace_id = uuid4().hex
-        start = time.perf_counter()
 
-        try:
-            result = await self._session.initialize(**kwargs)
-        except Exception as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            await self._emit(
-                event_type=EVENT_MCP_INITIALIZE,
-                outcome=OUTCOME_FAILURE_ERROR,
-                resource="session/initialize",
-                message=f"Failed to initialize session: {e}",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            raise
+        def describe(result: Any) -> tuple[int, str]:
+            self._capture_server_info(result)
+            return OUTCOME_SUCCESS, "MCP session initialized"
 
-        duration_ms = (time.perf_counter() - start) * 1000
-
-        # Extract server info if available
-        if hasattr(result, "serverInfo") and result.serverInfo:
-            self._server_id = getattr(result.serverInfo, "name", None)
-            self._server_version = getattr(result.serverInfo, "version", None)
-
-        await self._emit(
+        return await self._observe(
+            lambda: self._session.initialize(*args, **kwargs),
             event_type=EVENT_MCP_INITIALIZE,
-            outcome=OUTCOME_SUCCESS,
             resource="session/initialize",
-            message="MCP session initialized",
-            duration_ms=duration_ms,
-            trace_id=trace_id,
+            failure="Failed to initialize session",
+            describe=describe,
         )
-        return result
 
     async def close(self) -> None:
-        """Close the session with logging."""
-        trace_id = uuid4().hex
+        """Log the end of the session, then close it if it can be closed.
 
+        mcp ClientSession objects have no close(); they close when their
+        ``async with`` block exits. The logout record is written either way.
+        """
         try:
-            # Log before close since we may not be able to emit after
             await self._emit(
                 event_type=EVENT_LOGOUT,
                 outcome=OUTCOME_SUCCESS,
                 resource="session/close",
                 message="MCP session closed",
                 duration_ms=0,
-                trace_id=trace_id,
+                trace_id=uuid4().hex,
             )
         except Exception:
             # Best effort: a sink failure must not stop the session closing.
@@ -171,216 +254,101 @@ class LoggingProxy:
             # Best effort - session may already be closed
             pass
 
-    async def list_tools(self, **kwargs: Any) -> ListToolsResult:
+    async def list_tools(self, *args: Any, **kwargs: Any) -> Any:
         """List available tools with logging."""
-        trace_id = uuid4().hex
-        start = time.perf_counter()
-
-        try:
-            result = await self._session.list_tools(**kwargs)
-        except Exception as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            await self._emit(
-                event_type=EVENT_TOOL_LIST,
-                outcome=OUTCOME_FAILURE_ERROR,
-                resource="tools/list",
-                message=f"Failed to list tools: {e}",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            raise
-
-        duration_ms = (time.perf_counter() - start) * 1000
-
-        await self._emit(
+        return await self._observe(
+            lambda: self._session.list_tools(*args, **kwargs),
             event_type=EVENT_TOOL_LIST,
-            outcome=OUTCOME_SUCCESS,
             resource="tools/list",
-            message=f"Listed {len(result.tools)} tools",
-            duration_ms=duration_ms,
-            trace_id=trace_id,
+            failure="Failed to list tools",
+            describe=lambda r: (OUTCOME_SUCCESS, f"Listed {_count(r, 'tools')} tools"),
         )
-        return result
 
     async def call_tool(
         self,
         name: str,
         arguments: dict[str, Any] | None = None,
+        *args: Any,
         **kwargs: Any,
-    ) -> CallToolResult:
+    ) -> Any:
         """Call a tool with logging."""
-        trace_id = uuid4().hex
-        start = time.perf_counter()
 
-        try:
-            result = await self._session.call_tool(name, arguments, **kwargs)
-        except Exception as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            await self._emit(
-                event_type=EVENT_TOOL_INVOCATION,
-                outcome=OUTCOME_FAILURE_ERROR,
-                resource=f"tools/{name}",
-                message=f"Tool '{name}' failed: {e}",
-                tool_name=name,
-                tool_arguments=arguments,
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            raise
+        def describe(result: Any) -> tuple[int, str]:
+            if _input_required(result):
+                return OUTCOME_OTHER, f"Tool '{name}' requires more input"
+            if _bool_attr(result, "is_error", "isError"):
+                return OUTCOME_FAILURE_ERROR, f"Tool '{name}' returned error"
+            return OUTCOME_SUCCESS, f"Tool '{name}' executed successfully"
 
-        duration_ms = (time.perf_counter() - start) * 1000
-
-        # Determine outcome - check for tool-level error
-        if result.isError:
-            outcome = OUTCOME_FAILURE_ERROR
-            message = f"Tool '{name}' returned error"
-        else:
-            outcome = OUTCOME_SUCCESS
-            message = f"Tool '{name}' executed successfully"
-
-        await self._emit(
+        return await self._observe(
+            lambda: self._session.call_tool(name, arguments, *args, **kwargs),
             event_type=EVENT_TOOL_INVOCATION,
-            outcome=outcome,
             resource=f"tools/{name}",
-            message=message,
+            failure=f"Tool '{name}' failed",
+            describe=describe,
             tool_name=name,
             tool_arguments=arguments,
-            duration_ms=duration_ms,
-            trace_id=trace_id,
         )
-        return result
 
-    async def list_resources(self, **kwargs: Any) -> ListResourcesResult:
+    async def list_resources(self, *args: Any, **kwargs: Any) -> Any:
         """List available resources with logging."""
-        trace_id = uuid4().hex
-        start = time.perf_counter()
-
-        try:
-            result = await self._session.list_resources(**kwargs)
-        except Exception as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            await self._emit(
-                event_type=EVENT_RESOURCE_LIST,
-                outcome=OUTCOME_FAILURE_ERROR,
-                resource="resources/list",
-                message=f"Failed to list resources: {e}",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            raise
-
-        duration_ms = (time.perf_counter() - start) * 1000
-
-        await self._emit(
+        return await self._observe(
+            lambda: self._session.list_resources(*args, **kwargs),
             event_type=EVENT_RESOURCE_LIST,
-            outcome=OUTCOME_SUCCESS,
             resource="resources/list",
-            message=f"Listed {len(result.resources)} resources",
-            duration_ms=duration_ms,
-            trace_id=trace_id,
+            failure="Failed to list resources",
+            describe=lambda r: (OUTCOME_SUCCESS, f"Listed {_count(r, 'resources')} resources"),
         )
-        return result
 
-    async def read_resource(self, uri: AnyUrl, **kwargs: Any) -> ReadResourceResult:
-        """Read a resource with logging."""
-        trace_id = uuid4().hex
-        start = time.perf_counter()
+    async def read_resource(self, uri: Any, *args: Any, **kwargs: Any) -> Any:
+        """Read a resource with logging. ``uri`` is a str (mcp 2) or AnyUrl (mcp 1)."""
         uri_str = str(uri)
 
-        try:
-            result = await self._session.read_resource(uri, **kwargs)
-        except Exception as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            await self._emit(
-                event_type=EVENT_RESOURCE_READ,
-                outcome=OUTCOME_FAILURE_ERROR,
-                resource=uri_str,
-                message=f"Failed to read resource: {e}",
-                resource_uri=uri_str,
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            raise
+        def describe(result: Any) -> tuple[int, str]:
+            if _input_required(result):
+                return OUTCOME_OTHER, f"Resource read requires more input: {uri_str}"
+            return OUTCOME_SUCCESS, f"Read resource: {uri_str}"
 
-        duration_ms = (time.perf_counter() - start) * 1000
-
-        await self._emit(
+        return await self._observe(
+            lambda: self._session.read_resource(uri, *args, **kwargs),
             event_type=EVENT_RESOURCE_READ,
-            outcome=OUTCOME_SUCCESS,
             resource=uri_str,
-            message=f"Read resource: {uri_str}",
+            failure="Failed to read resource",
+            describe=describe,
             resource_uri=uri_str,
-            duration_ms=duration_ms,
-            trace_id=trace_id,
         )
-        return result
 
-    async def list_prompts(self, **kwargs: Any) -> ListPromptsResult:
+    async def list_prompts(self, *args: Any, **kwargs: Any) -> Any:
         """List available prompts with logging."""
-        trace_id = uuid4().hex
-        start = time.perf_counter()
-
-        try:
-            result = await self._session.list_prompts(**kwargs)
-        except Exception as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            await self._emit(
-                event_type=EVENT_PROMPT_LIST,
-                outcome=OUTCOME_FAILURE_ERROR,
-                resource="prompts/list",
-                message=f"Failed to list prompts: {e}",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            raise
-
-        duration_ms = (time.perf_counter() - start) * 1000
-
-        await self._emit(
+        return await self._observe(
+            lambda: self._session.list_prompts(*args, **kwargs),
             event_type=EVENT_PROMPT_LIST,
-            outcome=OUTCOME_SUCCESS,
             resource="prompts/list",
-            message=f"Listed {len(result.prompts)} prompts",
-            duration_ms=duration_ms,
-            trace_id=trace_id,
+            failure="Failed to list prompts",
+            describe=lambda r: (OUTCOME_SUCCESS, f"Listed {_count(r, 'prompts')} prompts"),
         )
-        return result
 
     async def get_prompt(
         self,
         name: str,
         arguments: dict[str, str] | None = None,
+        *args: Any,
         **kwargs: Any,
-    ) -> GetPromptResult:
+    ) -> Any:
         """Get a prompt with logging."""
-        trace_id = uuid4().hex
-        start = time.perf_counter()
 
-        try:
-            result = await self._session.get_prompt(name, arguments, **kwargs)
-        except Exception as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            await self._emit(
-                event_type=EVENT_PROMPT_EXECUTION,
-                outcome=OUTCOME_FAILURE_ERROR,
-                resource=f"prompts/{name}",
-                message=f"Failed to get prompt '{name}': {e}",
-                duration_ms=duration_ms,
-                trace_id=trace_id,
-            )
-            raise
+        def describe(result: Any) -> tuple[int, str]:
+            if _input_required(result):
+                return OUTCOME_OTHER, f"Prompt '{name}' requires more input"
+            return OUTCOME_SUCCESS, f"Got prompt: {name}"
 
-        duration_ms = (time.perf_counter() - start) * 1000
-
-        await self._emit(
+        return await self._observe(
+            lambda: self._session.get_prompt(name, arguments, *args, **kwargs),
             event_type=EVENT_PROMPT_EXECUTION,
-            outcome=OUTCOME_SUCCESS,
             resource=f"prompts/{name}",
-            message=f"Got prompt: {name}",
-            duration_ms=duration_ms,
-            trace_id=trace_id,
+            failure=f"Failed to get prompt '{name}'",
+            describe=describe,
         )
-        return result
 
 
 def with_logging(
@@ -427,7 +395,7 @@ def with_logging(
         environment=environment,
         actor_id=actor_id or f"session_{uuid4().hex[:12]}",
         component=component,
-        policy_tags=policy_tags or [],
+        policy_tags=list(policy_tags or []),
         default_sensitivity=default_sensitivity,
         session_id=session_id or f"mcp_{uuid4().hex[:16]}",
         client_id=client_id,
