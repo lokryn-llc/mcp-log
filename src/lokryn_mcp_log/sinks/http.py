@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import warnings
 from collections.abc import Mapping
 from typing import Literal
 
@@ -88,6 +89,11 @@ class HTTPSink:
 class FieldNotesSink(HTTPSink):
     """Emit logs to Field Notes.
 
+    .. deprecated:: 0.5.0
+        Field Notes is not running; this sink will be removed in 0.6.0. Use
+        ``HTTPSink`` for a log collector or ``LedgerSink`` for a
+        tamper-evident local log.
+
     Configuration via environment variables:
         FIELDNOTES_HMAC_KEY: Required. HMAC key for request signing.
         FIELDNOTES_FORMAT: Optional. "json" (default) or "protobuf".
@@ -113,6 +119,12 @@ class FieldNotesSink(HTTPSink):
             ValueError: If no HMAC key is provided or found in environment.
             ValueError: If format is not "json" or "protobuf".
         """
+        warnings.warn(
+            "FieldNotesSink is deprecated and will be removed in 0.6.0: Field Notes is not"
+            " running. Use HTTPSink or lokryn_mcp_log.ledger.LedgerSink.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         key = hmac_key or os.environ.get("FIELDNOTES_HMAC_KEY")
         if not key:
             raise ValueError(

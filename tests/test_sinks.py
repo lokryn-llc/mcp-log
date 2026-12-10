@@ -177,7 +177,8 @@ class TestHTTPSink:
 
         monkeypatch.delenv("FIELDNOTES_HMAC_KEY", raising=False)
         with pytest.raises(ValueError, match="HMAC key required"):
-            FieldNotesSink()
+            with pytest.warns(DeprecationWarning):
+                FieldNotesSink()
 
     async def test_fieldnotes_endpoint_and_env_config(self, captured, monkeypatch):
         from lokryn_mcp_log.sinks.http import FieldNotesSink
@@ -185,7 +186,9 @@ class TestHTTPSink:
         requests, _ = captured
         monkeypatch.setenv("FIELDNOTES_HMAC_KEY", "secret")
         monkeypatch.setenv("FIELDNOTES_FORMAT", "protobuf")
-        await FieldNotesSink().emit(create_test_record())
+        with pytest.warns(DeprecationWarning, match="0.6.0"):
+            sink = FieldNotesSink()
+        await sink.emit(create_test_record())
 
         (req,) = requests
         assert str(req.url) == "https://fieldnotes.lokryn.com/v1/log/protobuf"

@@ -218,23 +218,6 @@ A call that raises or is cancelled is still logged, once. Tool arguments are log
 
 This is a library, not a service. If the sink fails, the exception propagates to your code. Handle it as appropriate for your use case.
 
-## Field Notes Integration
-
-Send logs directly to [Field Notes](https://lokryn.com/field-notes) for tamper-evident storage and querying:
-
-```python
-from lokryn_mcp_log import FieldNotesSink
-
-# Configure via environment variables:
-# FIELDNOTES_HMAC_KEY=your-secret-key
-# FIELDNOTES_FORMAT=json  (or "protobuf")
-
-sink = FieldNotesSink()
-
-# Or pass explicitly
-sink = FieldNotesSink(hmac_key="your-secret-key", format="protobuf")
-```
-
 ## License
 
 MIT - See [LICENSE](LICENSE) for details.
@@ -242,5 +225,4 @@ MIT - See [LICENSE](LICENSE) for details.
 ## Links
 
 - [lokryn-compliance-log-schema](https://github.com/lokryn-llc/compliance-log-schema)
-- [Field Notes](https://lokryn.com/field-notes)
 - [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
