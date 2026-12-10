@@ -113,7 +113,7 @@ sink = HTTPSink(
 ### LedgerSink (tamper-evident)
 
 ```bash
-pip install "lokryn-mcp-log[ledger]"   # Python 3.12+
+pip install "lokryn-mcp-log[ledger]"
 python -m lokryn_mcp_log.ledger keygen lokryn.com/mcp-log/prod   # prints skey + vkey
 ```
 
@@ -127,7 +127,7 @@ sink = LedgerSink(
 )
 ```
 
-Each record is appended to `ledger.jsonl` with its exact protobuf bytes, hash-chained (`SHA-256(0x00 || prev || content)`), and an Ed25519-signed [C2SP checkpoint](https://c2sp.org/tlog-checkpoint) of the RFC 9162 Merkle root is rewritten after every record (`checkpoint_every=N` to batch). This is Lokryn ledger format 1, the same format as [lokryn-merkle-tree](https://github.com/lokryn-llc/merkle-tree) 0.2.0 and Pipe Audit; keys are Go `sumdb/note` skey/vkey strings.
+Each record is appended to `ledger.jsonl` with its exact protobuf bytes, hash-chained (`SHA-256(0x00 || prev || content)`), and an Ed25519-signed [C2SP checkpoint](https://c2sp.org/tlog-checkpoint) of the RFC 9162 Merkle root is rewritten after every record (`checkpoint_every=N` to batch). This is Lokryn ledger format 1, the same format as [lokryn-merkle-tree](https://github.com/lokryn-llc/merkle-tree) 0.2 and Pipe Audit; keys are Go `sumdb/note` skey/vkey strings.
 
 ```bash
 python -m lokryn_mcp_log.ledger verify /var/log/mcp-ledger --vkey "$VKEY" --anchor /mnt/worm/mcp-ledger

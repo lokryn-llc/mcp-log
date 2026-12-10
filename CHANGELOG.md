@@ -18,7 +18,7 @@ including `send_request`, now produce records.
 
 - **`LedgerSink`: tamper-evident local audit log** (`pip install "lokryn-mcp-log[ledger]"`).
   Hash-chained `ledger.jsonl` plus an Ed25519-signed C2SP checkpoint, on Lokryn
-  ledger format 1 (lokryn-merkle-tree 0.2.0, the same format as Pipe Audit's
+  ledger format 1 (lokryn-merkle-tree 0.2.1+, Python 3.10+; the same format as Pipe Audit's
   ledger). Optional write-once anchor directory catches rollback.
   `verify_ledger()` and `python -m lokryn_mcp_log.ledger verify|keygen`.
 - `metadata.product_name` / `product_version` / `vendor_name` on every record.
