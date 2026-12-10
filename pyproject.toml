@@ -29,6 +29,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Tamper-evident LedgerSink (Lokryn ledger format 1, shared with Pipe Audit).
+ledger = [
+    # lokryn-merkle-tree needs Python 3.12+.
+    "lokryn-merkle-tree[sign]>=0.2.0,<0.3; python_version >= '3.12'",
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
