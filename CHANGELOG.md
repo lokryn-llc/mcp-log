@@ -2,15 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-10
+
+Upgrade notes: arguments under secret-looking keys are now redacted and results
+are recorded as a SHA-256 digest by default (`redact=False`,
+`log_results="full"` restore the old content). Calls to any session method,
+including `send_request`, now produce records.
+
+### Deprecated
+
+- `FieldNotesSink`: Field Notes is not running. It warns on construction and will
+  be removed in 0.6.0. Use `HTTPSink` or `LedgerSink`.
 
 ### Added
 
 - **`LedgerSink`: tamper-evident local audit log** (`pip install "lokryn-mcp-log[ledger]"`).
   Hash-chained `ledger.jsonl` plus an Ed25519-signed C2SP checkpoint, on Lokryn
-  ledger format 1 (lokryn-merkle-tree 0.2.0, the same format as Pipe Audit's
+  ledger format 1 (lokryn-merkle-tree 0.2.1+, Python 3.10+; the same format as Pipe Audit's
   ledger). Optional write-once anchor directory catches rollback.
   `verify_ledger()` and `python -m lokryn_mcp_log.ledger verify|keygen`.
+- `metadata.product_name` / `product_version` / `vendor_name` on every record.
+- Exception text in `message` is capped at 4096 characters.
+- Hypothesis property tests, adversarial tests, and end-to-end tests against a
+  real in-process MCP server on mcp 1.x and 2.x.
 
 ### Changed (behavior)
 
@@ -48,13 +62,6 @@ All notable changes to this project will be documented in this file.
 - Extra positional SDK arguments (e.g. `read_timeout_seconds`) are forwarded.
 - `__version__` reported 0.3.0; it now comes from package metadata.
 - `copy.copy(proxy)` no longer recurses forever.
-
-### Added
-
-- `metadata.product_name` / `product_version` / `vendor_name` on every record.
-- Exception text in `message` is capped at 4096 characters.
-- Hypothesis property tests, adversarial tests, and end-to-end tests against a
-  real in-process MCP server on mcp 1.x and 2.x.
 
 ## [0.4.0] - 2025-12-25
 

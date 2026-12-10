@@ -1,6 +1,6 @@
 [project]
 name = "lokryn-mcp-log"
-version = "0.4.0"
+version = "0.5.0"
 description = "Compliance-grade audit logging for MCP client operations"
 readme = "README.md"
 license = "MIT"
@@ -17,6 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: System :: Logging",
     "Topic :: Security",
 ]
@@ -26,13 +27,13 @@ dependencies = [
     "lokryn-compliance-log>=0.2.0",
     "httpx>=0.25.0",
     "aiofiles>=23.0.0",
+    "anyio>=3.0.0",
 ]
 
 [project.optional-dependencies]
 # Tamper-evident LedgerSink (Lokryn ledger format 1, shared with Pipe Audit).
 ledger = [
-    # lokryn-merkle-tree needs Python 3.12+.
-    "lokryn-merkle-tree[sign]>=0.2.0,<0.3; python_version >= '3.12'",
+    "lokryn-merkle-tree[sign]>=0.2.1,<0.3",
 ]
 dev = [
     "pytest>=7.0.0",

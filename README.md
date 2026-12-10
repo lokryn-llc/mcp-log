@@ -113,7 +113,7 @@ sink = HTTPSink(
 ### LedgerSink (tamper-evident)
 
 ```bash
-pip install "lokryn-mcp-log[ledger]"   # Python 3.12+
+pip install "lokryn-mcp-log[ledger]"
 python -m lokryn_mcp_log.ledger keygen lokryn.com/mcp-log/prod   # prints skey + vkey
 ```
 
@@ -127,7 +127,7 @@ sink = LedgerSink(
 )
 ```
 
-Each record is appended to `ledger.jsonl` with its exact protobuf bytes, hash-chained (`SHA-256(0x00 || prev || content)`), and an Ed25519-signed [C2SP checkpoint](https://c2sp.org/tlog-checkpoint) of the RFC 9162 Merkle root is rewritten after every record (`checkpoint_every=N` to batch). This is Lokryn ledger format 1, the same format as [lokryn-merkle-tree](https://github.com/lokryn-llc/merkle-tree) 0.2.0 and Pipe Audit; keys are Go `sumdb/note` skey/vkey strings.
+Each record is appended to `ledger.jsonl` with its exact protobuf bytes, hash-chained (`SHA-256(0x00 || prev || content)`), and an Ed25519-signed [C2SP checkpoint](https://c2sp.org/tlog-checkpoint) of the RFC 9162 Merkle root is rewritten after every record (`checkpoint_every=N` to batch). This is Lokryn ledger format 1, the same format as [lokryn-merkle-tree](https://github.com/lokryn-llc/merkle-tree) 0.2 and Pipe Audit; keys are Go `sumdb/note` skey/vkey strings.
 
 ```bash
 python -m lokryn_mcp_log.ledger verify /var/log/mcp-ledger --vkey "$VKEY" --anchor /mnt/worm/mcp-ledger
@@ -218,23 +218,6 @@ A call that raises or is cancelled is still logged, once. Tool arguments are log
 
 This is a library, not a service. If the sink fails, the exception propagates to your code. Handle it as appropriate for your use case.
 
-## Field Notes Integration
-
-Send logs directly to [Field Notes](https://lokryn.com/field-notes) for tamper-evident storage and querying:
-
-```python
-from lokryn_mcp_log import FieldNotesSink
-
-# Configure via environment variables:
-# FIELDNOTES_HMAC_KEY=your-secret-key
-# FIELDNOTES_FORMAT=json  (or "protobuf")
-
-sink = FieldNotesSink()
-
-# Or pass explicitly
-sink = FieldNotesSink(hmac_key="your-secret-key", format="protobuf")
-```
-
 ## License
 
 MIT - See [LICENSE](LICENSE) for details.
@@ -242,5 +225,4 @@ MIT - See [LICENSE](LICENSE) for details.
 ## Links
 
 - [lokryn-compliance-log-schema](https://github.com/lokryn-llc/compliance-log-schema)
-- [Field Notes](https://lokryn.com/field-notes)
 - [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
