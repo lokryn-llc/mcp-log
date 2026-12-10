@@ -15,6 +15,7 @@ import pytest
 from lokryn_mcp_log import LogConfig, LoggingProxy, StdoutSink
 from lokryn_mcp_log.schema import (
     EVENT_PROMPT_EXECUTION,
+    EVENT_RESOURCE_LIST,
     EVENT_RESOURCE_READ,
     EVENT_TOOL_INVOCATION,
     OUTCOME_FAILURE_ERROR,
@@ -164,3 +165,16 @@ async def test_records_are_valid_json_lines():
         await s.call_tool("echo", {"value": {"nested": [1, "x", None, True]}})
     for line in buf.getvalue().splitlines():
         json.loads(line)
+
+
+async def test_result_digest_and_generic_method_against_real_server(sink):
+    async with connected(sink) as s:
+        sink.records.clear()
+        await s.call_tool("echo", {"value": {"password": "hunter2", "n": 1}})
+        await s.list_resource_templates()
+    tool, templates = sink.records
+    assert len(tool.mcp.tool_result["sha256"]) == 64
+    assert tool.response_size_bytes > 0
+    assert tool.mcp.tool_arguments["value"]["password"] == "[REDACTED]"
+    assert templates.event_type == EVENT_RESOURCE_LIST
+    assert templates.resource == "resources/templates/list"

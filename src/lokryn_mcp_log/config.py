@@ -1,7 +1,8 @@
 """Configuration for logging proxy."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any, Literal
 from uuid import uuid4
 
 from lokryn_mcp_log.schema import SENSITIVITY_CONFIDENTIAL
@@ -20,6 +21,13 @@ class LogConfig:
         session_id: MCP session identifier. Auto-generated if not provided.
         client_id: Client identifier (optional).
         client_version: Client version (optional).
+        redact: How tool and prompt arguments are redacted before logging.
+            True (default) replaces values of secret-looking keys
+            (``redact.DEFAULT_SECRET_KEYS``); False logs arguments as given; a
+            callable ``(name, arguments) -> arguments`` does it your way.
+        log_results: What to record about results. "digest" (default) logs the
+            SHA-256 and size of the result as canonical JSON; "none" logs
+            nothing; "full" logs the result itself (may contain sensitive data).
     """
 
     environment: str
@@ -30,3 +38,11 @@ class LogConfig:
     session_id: str = field(default_factory=lambda: f"mcp_{uuid4().hex[:16]}")
     client_id: str = ""
     client_version: str = ""
+    redact: bool | Callable[[str, Mapping[str, Any]], Mapping[str, Any]] = True
+    log_results: Literal["none", "digest", "full"] = "digest"
+
+    def __post_init__(self) -> None:
+        if self.log_results not in ("none", "digest", "full"):
+            raise ValueError(
+                f"log_results must be 'none', 'digest' or 'full', not {self.log_results!r}"
+            )

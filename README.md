@@ -140,6 +140,23 @@ logged = with_logging(
 )
 ```
 
+## Privacy: redaction and result digests
+
+Arguments are logged after redaction. By default the values of secret-looking keys (`password`, `token`, `api_key`, `authorization`, `secret`, `cookie`, `ssn`, `card_number`, ... at any depth; see `lokryn_mcp_log.redact.DEFAULT_SECRET_KEYS`) are replaced with `[REDACTED]`.
+
+```python
+from lokryn_mcp_log.redact import DEFAULT_SECRET_KEYS, redact_keys
+
+with_logging(session, sink, environment="prod")                       # default redaction
+with_logging(session, sink, environment="prod", redact=redact_keys(DEFAULT_SECRET_KEYS | {"mrn"}))
+with_logging(session, sink, environment="prod", redact=lambda name, args: {})  # log no arguments
+with_logging(session, sink, environment="dev", redact=False)          # log arguments as given
+```
+
+A redactor that raises logs `{"_arguments": "[REDACTED]"}` rather than the raw arguments.
+
+Results are not stored by default. Each tool call, resource read and prompt records `mcp.tool_result = {"sha256": ..., "bytes": ...}`, the SHA-256 of the result as canonical JSON, so you can later prove which result an agent received without keeping the data in the log. `log_results="full"` stores the result; `"none"` stores nothing.
+
 ## What Gets Logged
 
 | Operation | Event Type | Resource |
@@ -151,7 +168,14 @@ logged = with_logging(
 | `read_resource(uri)` | `EVENT_RESOURCE_READ` | `{uri}` |
 | `list_prompts()` | `EVENT_PROMPT_LIST` | `prompts/list` |
 | `get_prompt(name)` | `EVENT_PROMPT_EXECUTION` | `prompts/{name}` |
-| (session close) | `EVENT_LOGOUT` | `session/close` |
+| `send_ping()` | `EVENT_MCP_PING` | `ping` |
+| `list_resource_templates()` | `EVENT_RESOURCE_LIST` | `resources/templates/list` |
+| `subscribe_resource(uri)` / `unsubscribe_resource(uri)` | `EVENT_RESOURCE_ACCESS` | `{uri}` |
+| `set_logging_level(level)` | `EVENT_CONFIG_CHANGE` | `logging/setLevel` |
+| `complete(...)` | `EVENT_PROMPT_EXECUTION` | `completion/complete` |
+| `send_request(request)` | by JSON-RPC method | `{method}` |
+| any other session coroutine | `EVENT_UNSPECIFIED` | `session/{name}` |
+| `close()` or end of `async with` | `EVENT_LOGOUT` | `session/close` |
 
 Each log includes:
 - Timestamp
